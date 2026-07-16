@@ -64,12 +64,31 @@
 
   .hint-row{ flex-shrink:0; padding-top:14px; font-size:11px; color:var(--sub); text-align:center; }
 
+  /* ---------- on-screen search keyboard ---------- */
+  .query-display{
+    min-height:34px; margin-bottom:14px; padding:8px 12px;
+    border:1px solid #1c2226; border-radius:8px; background:#050708;
+    font-size:16px; color:var(--ink); flex-shrink:0;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+  }
+  .query-display.placeholder{ color:var(--sub); }
+  .kbgrid{
+    flex:1; display:grid; grid-template-columns:repeat(6,1fr);
+    grid-template-rows:repeat(5,1fr); gap:8px;
+  }
+  .kbkey{
+    all:unset; display:flex; align-items:center; justify-content:center;
+    border:1px solid #1c2226; border-radius:8px; background:#050708;
+    color:var(--ink); font-size:16px; font-weight:600; cursor:pointer;
+  }
+  .kbkey.wide{ font-size:11px; letter-spacing:0.04em; }
+
   /* ---------- reader ---------- */
   #view-reader .screen{ padding:24px 26px 18px; }
   .reader-top{ display:flex; justify-content:space-between; align-items:baseline; margin-bottom:14px; flex-shrink:0; }
   .reader-top .t{ font-size:13px; font-weight:600; color:var(--accent); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:70%; }
   .reader-top .p{ font-size:12px; color:var(--sub); flex-shrink:0; }
-  #pageText{ flex:1; font-size:22px; line-height:1.55; color:var(--ink); white-space:pre-wrap; overflow:hidden; border-radius:8px; }
+  #pageText{ flex:1; line-height:1.55; color:var(--ink); white-space:pre-wrap; overflow:hidden; border-radius:8px; }
   #pageText:focus{ outline:none; box-shadow:none; }
   .reader-bottom{ flex-shrink:0; padding-top:14px; }
   .progress-track{ height:3px; background:#1c2226; border-radius:2px; overflow:hidden; }
@@ -98,12 +117,30 @@
     </div>
   </section>
 
+  <section id="view-search" class="view">
+    <div class="screen">
+      <div class="brand">Search Gutenberg</div>
+      <div class="query-display" id="searchQueryDisplay">Type a title or author…</div>
+      <div class="kbgrid" id="keyboardGrid"></div>
+      <div class="hint-row">Arrows move · Enter selects · ↑ from top row exits to Library</div>
+    </div>
+  </section>
+
   <section id="view-results" class="view">
     <div class="screen">
       <div class="brand" id="resultsBrand">Results</div>
       <div class="brand-sub" id="resultsSub">Free, public-domain titles</div>
       <div class="list" id="resultsList"></div>
-      <div class="hint-row">Enter downloads &amp; opens · ↑ back to topics</div>
+      <div class="hint-row">Enter downloads &amp; opens · ↑ back</div>
+    </div>
+  </section>
+
+  <section id="view-chapters" class="view">
+    <div class="screen">
+      <div class="brand">Chapters</div>
+      <div class="brand-sub" id="chaptersSub"></div>
+      <div class="list" id="chaptersList"></div>
+      <div class="hint-row">Enter jumps to chapter · ↑ back to reading</div>
     </div>
   </section>
 
@@ -117,6 +154,7 @@
            aria-label="Book page. Left and right arrows turn pages. Up arrow returns."></div>
       <div class="reader-bottom">
         <div class="progress-track"><div class="progress-fill" id="progressFill"></div></div>
+        <div class="hint-row">Enter bookmarks · ↓ views bookmarks/chapters · ↑ closes book</div>
       </div>
     </div>
   </section>
@@ -248,6 +286,10 @@ function saveJSON(key, value){
 
 let downloadedBooks = loadJSON('lumen_downloads', []);
 let progressStore = loadJSON('lumen_progress', {});
+let bookmarks = loadJSON('lumen_bookmarks', {}); // { [bookId]: [pageIndex, ...] }
+let lastOpenBookId = loadJSON('lumen_last_open', null);
+const FONT_SIZES = [16, 18, 20, 22, 24, 26, 28, 30];
+let fontSize = loadJSON('lumen_fontsize', 22);
 
 function allBooks(){ return [...STARTER_BOOKS, ...downloadedBooks]; }
 
@@ -259,17 +301,24 @@ function coverGradientFor(id){
 }
 
 // ============================================================
-// Pagination — unchanged from before, applies to any book text
-// regardless of source.
+// Pagination — capacity scales with font size (bigger text fits
+// fewer characters per page), so page boundaries stay sensible
+// whichever size is chosen. Changing size only takes effect on
+// books opened afterward, so pages never shift mid-read.
 // ============================================================
-const CHARS_PER_PAGE = 480;
+const BASE_FONT_SIZE = 22;
+const BASE_CHARS_PER_PAGE = 480;
+function charsPerPageFor(size){
+  return Math.max(180, Math.round(BASE_CHARS_PER_PAGE * (BASE_FONT_SIZE / size) ** 2));
+}
 function paginate(text){
+  const limit = charsPerPageFor(fontSize);
   const words = text.split(/\s+/);
   const result = [];
   let current = '';
   for (const w of words){
     const test = current ? current + ' ' + w : w;
-    if (test.length > CHARS_PER_PAGE){ result.push(current); current = w; }
+    if (test.length > limit){ result.push(current); current = w; }
     else { current = test; }
   }
   if (current) result.push(current);
@@ -302,7 +351,9 @@ const stage = document.getElementById('stage');
 const views = {
   library: document.getElementById('view-library'),
   browse: document.getElementById('view-browse'),
+  search: document.getElementById('view-search'),
   results: document.getElementById('view-results'),
+  chapters: document.getElementById('view-chapters'),
   reader: document.getElementById('view-reader'),
 };
 function showView(name){
@@ -339,7 +390,7 @@ function renderShelf(){
     const row = document.createElement('button');
     row.className = 'row big focusable';
     const prog = progressStore[b.id] || 0;
-    const totalPages = Math.max(1, Math.ceil(b.text.length / CHARS_PER_PAGE));
+    const totalPages = Math.max(1, Math.ceil(b.text.length / charsPerPageFor(fontSize)));
     const pct = Math.min(100, Math.round((prog / Math.max(1, totalPages - 1)) * 100));
     row.innerHTML = `
       <div class="swatch" style="background:${b.coverBg}"></div>
@@ -356,6 +407,22 @@ function renderShelf(){
   browseRow.textContent = '+ Browse Project Gutenberg';
   browseRow.addEventListener('click', () => { showView('browse'); focusFirst(); });
   shelf.appendChild(browseRow);
+  const searchRow = document.createElement('button');
+  searchRow.className = 'row add focusable';
+  searchRow.textContent = '+ Search Project Gutenberg';
+  searchRow.addEventListener('click', () => { showView('search'); focusKeyboard(); });
+  shelf.appendChild(searchRow);
+  const fontRow = document.createElement('button');
+  fontRow.className = 'row control focusable';
+  fontRow.textContent = `Font size: ${fontSize}px (Enter to change)`;
+  fontRow.addEventListener('click', () => {
+    const i = FONT_SIZES.indexOf(fontSize);
+    fontSize = FONT_SIZES[(i + 1) % FONT_SIZES.length];
+    saveJSON('lumen_fontsize', fontSize);
+    applyFontSize();
+    fontRow.textContent = `Font size: ${fontSize}px (Enter to change)`;
+  });
+  shelf.appendChild(fontRow);
 }
 
 // ============================================================
@@ -369,23 +436,76 @@ const progressFill = document.getElementById('progressFill');
 let currentBookId = null;
 let currentPage = 0;
 let pages = [];
+let currentChapters = [];
 let readerReturnView = 'library'; // where Up takes you back to
+
+// Detects "Chapter N" / "Part N" / "Book N" style headings in the raw
+// book text and maps each to the page it lands on in the paginated
+// output, so the reader can jump straight there. Skips headings that
+// land suspiciously close together (a table-of-contents listing) in
+// favor of the same heading's real, later occurrence in the body.
+function extractChapters(rawText, bookPages){
+  const headingRe = /^(chapter|part|book)\s+([ivxlcdm]+|\d+)\b[^\n]{0,80}/gim;
+  const rawMatches = [...rawText.matchAll(headingRe)];
+  const MIN_GAP = 400;
+  const accepted = [];
+  let lastIndex = -Infinity;
+  for (const m of rawMatches){
+    if (m.index - lastIndex < MIN_GAP) continue;
+    accepted.push(m[0].trim().replace(/\s+/g, ' ').slice(0, 60));
+    lastIndex = m.index;
+  }
+  const chapters = [];
+  let searchFromPage = 0;
+  for (const heading of accepted){
+    const needle = heading.slice(0, Math.min(20, heading.length));
+    for (let p = searchFromPage; p < bookPages.length; p++){
+      if (bookPages[p].includes(needle)){
+        chapters.push({ title: heading, pageIndex: p });
+        searchFromPage = p;
+        break;
+      }
+    }
+  }
+  return chapters;
+}
+
+function applyFontSize(){
+  pageText.style.fontSize = fontSize + 'px';
+}
 
 function openBookById(id){
   const b = allBooks().find(x => x.id === id);
   if (!b) return;
   currentBookId = id;
   pages = paginate(b.text);
+  currentChapters = extractChapters(b.text, pages);
   currentPage = progressStore[id] || 0;
   if (currentPage >= pages.length) currentPage = 0;
+  lastOpenBookId = id;
+  saveJSON('lumen_last_open', id);
   showView('reader');
+  applyFontSize();
   renderPage();
   pageText.focus();
+}
+function isPageBookmarked(){
+  return (bookmarks[currentBookId] || []).includes(currentPage);
+}
+function toggleBookmark(){
+  if (!currentBookId) return;
+  const list = bookmarks[currentBookId] || [];
+  const idx = list.indexOf(currentPage);
+  if (idx === -1) list.push(currentPage); else list.splice(idx, 1);
+  list.sort((a, b) => a - b);
+  bookmarks[currentBookId] = list;
+  saveJSON('lumen_bookmarks', bookmarks);
+  renderPage();
 }
 function renderPage(){
   const b = allBooks().find(x => x.id === currentBookId);
   readerTitle.textContent = b.title;
-  readerProgress.textContent = `${currentPage + 1} / ${pages.length}`;
+  readerProgress.textContent = `${currentPage + 1} / ${pages.length}` + (isPageBookmarked() ? ' ★' : '');
   pageText.textContent = pages[currentPage] || '';
   progressFill.style.width = Math.round(((currentPage + 1) / pages.length) * 100) + '%';
   progressStore[currentBookId] = currentPage;
@@ -393,17 +513,64 @@ function renderPage(){
 }
 function nextPage(){ if (currentBookId && currentPage < pages.length - 1){ currentPage++; renderPage(); } }
 function prevPage(){ if (currentBookId && currentPage > 0){ currentPage--; renderPage(); } }
+function jumpToChapter(pageIndex){
+  currentPage = Math.min(pageIndex, pages.length - 1);
+  renderPage();
+  showView('reader');
+  pageText.focus();
+}
 function closeBook(){
   currentBookId = null;
+  lastOpenBookId = null;
+  saveJSON('lumen_last_open', null);
   showView(readerReturnView);
   if (readerReturnView === 'library') renderShelf();
   focusFirst();
 }
 
+const chaptersList = document.getElementById('chaptersList');
+const chaptersSub = document.getElementById('chaptersSub');
+function renderChapters(){
+  chaptersList.innerHTML = '';
+  const b = allBooks().find(x => x.id === currentBookId);
+  chaptersSub.textContent = b ? b.title : '';
+  const bookBookmarks = bookmarks[currentBookId] || [];
+  if (bookBookmarks.length){
+    const label = document.createElement('div');
+    label.className = 'brand-sub';
+    label.style.marginTop = '4px';
+    label.textContent = 'Bookmarks';
+    chaptersList.appendChild(label);
+    bookBookmarks.forEach((pageIndex) => {
+      const row = document.createElement('button');
+      row.className = 'row focusable';
+      row.innerHTML = `<div class="meta"><div class="title">★ Page ${pageIndex + 1}</div></div>`;
+      row.addEventListener('click', () => jumpToChapter(pageIndex));
+      chaptersList.appendChild(row);
+    });
+  }
+  if (currentChapters.length){
+    const label = document.createElement('div');
+    label.className = 'brand-sub';
+    label.style.marginTop = '4px';
+    label.textContent = 'Chapters';
+    chaptersList.appendChild(label);
+  }
+  currentChapters.forEach((ch) => {
+    const row = document.createElement('button');
+    row.className = 'row focusable';
+    row.innerHTML = `<div class="meta"><div class="title">${ch.title}</div></div>`;
+    row.addEventListener('click', () => jumpToChapter(ch.pageIndex));
+    chaptersList.appendChild(row);
+  });
+}
+
+
+
 // ============================================================
 // Browse — curated topics, no typing required
 // ============================================================
-const TOPICS = ['Fiction','Adventure','Mystery','Romance','Poetry','Science','Philosophy','History',"Children's Literature",'Horror'];
+const TOPICS = ['Fiction','Adventure','Mystery','Romance','Poetry','Science','Philosophy','History',"Children's Literature",'Horror','Mythology','Theology','Non-fiction'];
 const topicList = document.getElementById('topicList');
 function renderTopics(){
   topicList.innerHTML = '';
@@ -417,11 +584,69 @@ function renderTopics(){
 }
 
 // ============================================================
+// On-screen search keyboard — MRBD has no physical keyboard, so
+// search text is entered via a 2D grid navigated with the D-pad.
+// This grid gets its own row/column navigation (unlike the flat
+// lists elsewhere) since paging through 26 letters one at a time
+// would be painful.
+// ============================================================
+const KEY_ROWS = [
+  ['A','B','C','D','E','F'],
+  ['G','H','I','J','K','L'],
+  ['M','N','O','P','Q','R'],
+  ['S','T','U','V','W','X'],
+  ['Y','Z','SPACE','⌫','CLEAR','SEARCH'],
+];
+let keyGrid = [];
+let kbRow = 0, kbCol = 0;
+let searchQuery = '';
+const keyboardGrid = document.getElementById('keyboardGrid');
+const searchQueryDisplay = document.getElementById('searchQueryDisplay');
+
+function updateQueryDisplay(){
+  if (searchQuery){
+    searchQueryDisplay.textContent = searchQuery;
+    searchQueryDisplay.classList.remove('placeholder');
+  } else {
+    searchQueryDisplay.textContent = 'Type a title or author…';
+    searchQueryDisplay.classList.add('placeholder');
+  }
+}
+
+function renderKeyboard(){
+  keyboardGrid.innerHTML = '';
+  keyGrid = KEY_ROWS.map((row) => row.map((label) => {
+    const btn = document.createElement('button');
+    const isWide = label.length > 1;
+    btn.className = 'kbkey focusable' + (isWide ? ' wide' : '');
+    btn.textContent = label;
+    btn.addEventListener('click', () => handleKey(label));
+    keyboardGrid.appendChild(btn);
+    return btn;
+  }));
+}
+
+function handleKey(label){
+  if (label === 'SPACE'){ searchQuery += ' '; }
+  else if (label === '⌫'){ searchQuery = searchQuery.slice(0, -1); }
+  else if (label === 'CLEAR'){ searchQuery = ''; }
+  else if (label === 'SEARCH'){ if (searchQuery.trim()) fetchSearch(searchQuery.trim()); return; }
+  else { searchQuery += label; }
+  updateQueryDisplay();
+}
+
+function focusKeyboard(){
+  kbRow = 0; kbCol = 0;
+  updateQueryDisplay();
+  keyGrid[kbRow][kbCol].focus();
+}
+
+// ============================================================
 // Results — live Gutendex catalog query + download-on-select
 // ============================================================
 const resultsList = document.getElementById('resultsList');
 const resultsBrand = document.getElementById('resultsBrand');
-let resultsState = { topic: null, next: null, previous: null };
+let resultsState = { mode: 'topic', label: '', next: null, previous: null };
 let isBusy = false; // guards against double-fetch from a held Enter
 
 function renderStatus(container, { spinner, message, isError, retry }){
@@ -448,16 +673,19 @@ function renderStatus(container, { spinner, message, isError, retry }){
   container.appendChild(wrap);
 }
 
-async function fetchTopic(topic, url){
+function startResults(mode, label, initialUrl){
+  resultsState = { mode, label, next: null, previous: null };
+  resultsBrand.textContent = label;
+  showView('results');
+  loadResults(initialUrl);
+}
+
+async function loadResults(url){
   if (isBusy) return;
   isBusy = true;
-  resultsState.topic = topic;
-  resultsBrand.textContent = topic;
-  showView('results');
-  renderStatus(resultsList, { spinner: true, message: `Searching Project Gutenberg for ${topic}…` });
-  const query = url || `https://gutendex.com/books?topic=${encodeURIComponent(topic)}&languages=en`;
+  renderStatus(resultsList, { spinner: true, message: `Searching Project Gutenberg…` });
   try {
-    const res = await fetch(query);
+    const res = await fetch(url);
     if (!res.ok) throw new Error('bad status ' + res.status);
     const data = await res.json();
     resultsState.next = data.next;
@@ -467,12 +695,19 @@ async function fetchTopic(topic, url){
     renderStatus(resultsList, {
       message: "Couldn't reach Project Gutenberg's catalog. Check your connection and try again.",
       isError: true,
-      retry: { label: 'Try again', action: () => fetchTopic(topic, url) }
+      retry: { label: 'Try again', action: () => loadResults(url) }
     });
   } finally {
     isBusy = false;
     focusFirst();
   }
+}
+
+function fetchTopic(topic){
+  startResults('topic', topic, `https://gutendex.com/books?topic=${encodeURIComponent(topic)}&languages=en`);
+}
+function fetchSearch(query){
+  startResults('search', `“${query}”`, `https://gutendex.com/books?search=${encodeURIComponent(query)}&languages=en`);
 }
 
 function renderResults(results){
@@ -481,11 +716,11 @@ function renderResults(results){
     const row = document.createElement('button');
     row.className = 'row control focusable';
     row.textContent = '← Previous page';
-    row.addEventListener('click', () => fetchTopic(resultsState.topic, resultsState.previous));
+    row.addEventListener('click', () => loadResults(resultsState.previous));
     resultsList.appendChild(row);
   }
   if (!results.length){
-    renderStatus(resultsList, { message: 'No English-language titles found for this topic.' });
+    renderStatus(resultsList, { message: 'No English-language titles found.' });
     return;
   }
   results.forEach((r) => {
@@ -505,7 +740,7 @@ function renderResults(results){
     const row = document.createElement('button');
     row.className = 'row control focusable';
     row.textContent = 'Next page →';
-    row.addEventListener('click', () => fetchTopic(resultsState.topic, resultsState.next));
+    row.addEventListener('click', () => loadResults(resultsState.next));
     resultsList.appendChild(row);
   }
 }
@@ -523,7 +758,7 @@ async function downloadAndOpen(result){
     renderStatus(resultsList, {
       message: `"${result.title}" isn't available as plain text.`,
       isError: true,
-      retry: { label: 'Back to results', action: () => fetchTopic(resultsState.topic) }
+      retry: { label: 'Back to results', action: () => renderResults([]) }
     });
     return;
   }
@@ -548,6 +783,7 @@ async function downloadAndOpen(result){
     renderStatus(resultsList, {
       message: `Couldn't download "${result.title}". This may be a network issue or a CORS restriction on Project Gutenberg's file host.`,
       isError: true,
+
       retry: { label: 'Try again', action: () => downloadAndOpen(result) }
     });
   } finally {
@@ -565,20 +801,52 @@ document.addEventListener('keydown', (e) => {
     if (e.key === 'ArrowLeft'){ e.preventDefault(); prevPage(); return; }
     if (e.key === 'ArrowRight'){ e.preventDefault(); nextPage(); return; }
     if (e.key === 'ArrowUp'){ e.preventDefault(); closeBook(); return; }
-    if (e.key === 'Enter'){ e.preventDefault(); nextPage(); return; }
+    if (e.key === 'ArrowDown'){
+      const hasJumpPoints = currentChapters.length || (bookmarks[currentBookId] || []).length;
+      if (hasJumpPoints){ e.preventDefault(); showView('chapters'); renderChapters(); focusFirst(); }
+      return;
+    }
+    if (e.key === 'Enter'){ e.preventDefault(); toggleBookmark(); return; }
     return;
   }
 
-  // Up arrow on the very first focusable row of Browse/Results acts as
-  // "back a level", since there's no dedicated Back gesture on MRBD.
+  // The search keyboard is a real 2D grid (unlike the flat lists
+  // elsewhere), so it gets its own row/column navigation. Up from the
+  // top row still exits to the Library, matching the rest of the app.
+  if (activeViewEl() === views.search && active && active.classList.contains('kbkey')){
+    if (e.key === 'ArrowUp' && kbRow === 0){
+      showView('library'); renderShelf(); focusFirst(); e.preventDefault(); return;
+    }
+    switch (e.key){
+      case 'ArrowUp': kbRow -= 1; break;
+      case 'ArrowDown': kbRow = (kbRow < KEY_ROWS.length - 1) ? kbRow + 1 : 0; break;
+      case 'ArrowLeft': kbCol = (kbCol > 0) ? kbCol - 1 : KEY_ROWS[0].length - 1; break;
+      case 'ArrowRight': kbCol = (kbCol < KEY_ROWS[0].length - 1) ? kbCol + 1 : 0; break;
+      case 'Enter': active.click(); e.preventDefault(); return;
+      default: return;
+    }
+    e.preventDefault();
+    keyGrid[kbRow][kbCol].focus();
+    return;
+  }
+
+  // Up arrow on the very first focusable row of Browse/Results/Chapters
+  // acts as "back a level", since there's no dedicated Back gesture on MRBD.
   const focusables = getFocusables();
   const idx = focusables.indexOf(active);
   const onFirstRow = idx === 0;
 
   switch (e.key){
     case 'ArrowUp':
-      if (onFirstRow && activeViewEl() === views.browse){ showView('library'); renderShelf(); focusFirst(); e.preventDefault(); return; }
-      if (onFirstRow && activeViewEl() === views.results){ showView('browse'); focusFirst(); e.preventDefault(); return; }
+      if (onFirstRow){
+        if (activeViewEl() === views.browse){ showView('library'); renderShelf(); focusFirst(); e.preventDefault(); return; }
+        if (activeViewEl() === views.chapters){ showView('reader'); pageText.focus(); e.preventDefault(); return; }
+        if (activeViewEl() === views.results){
+          if (resultsState.mode === 'search'){ showView('search'); focusKeyboard(); }
+          else { showView('browse'); focusFirst(); }
+          e.preventDefault(); return;
+        }
+      }
       moveFocus('up'); e.preventDefault(); break;
     case 'ArrowLeft':
       moveFocus('up'); e.preventDefault(); break;
@@ -596,6 +864,11 @@ document.addEventListener('keydown', (e) => {
 // init
 renderShelf();
 renderTopics();
+renderKeyboard();
+if (lastOpenBookId && allBooks().find(b => b.id === lastOpenBookId)){
+  readerReturnView = 'library';
+  openBookById(lastOpenBookId);
+}
 </script>
 </body>
 </html>
