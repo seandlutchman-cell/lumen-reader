@@ -1,0 +1,601 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=600, height=600, initial-scale=1.0, user-scalable=no">
+<meta name="description" content="Read your library on Meta Ray-Ban Display glasses">
+<meta name="mrbd-web-app-capable" content="yes">
+<title>Lumen Reader</title>
+<style>
+  :root{
+    --ink: #f2fbff;
+    --accent: #5fd8ff;
+    --muted: #8fa3ab;
+    --sub: #6f858c;
+    --copper: #e0a35f;
+    --err: #ff8a7a;
+  }
+  *{box-sizing:border-box;}
+  html,body{ margin:0; padding:0; width:100%; height:100%; overflow:hidden; background:#000; }
+  body{
+    display:flex; align-items:center; justify-content:center;
+    font-family:'Inter',system-ui,-apple-system,sans-serif;
+    color:var(--ink);
+  }
+  #stage{ width:600px; height:600px; background:#000; position:relative; overflow:hidden; flex-shrink:0; }
+  .view{ display:none; width:100%; height:100%; flex-direction:column; }
+  .view.active{ display:flex; }
+
+  .focusable:focus{
+    outline: 2px solid var(--accent);
+    outline-offset: 3px;
+    box-shadow: 0 0 16px rgba(95,216,255,0.35);
+  }
+
+  /* ---------- shared header ---------- */
+  .screen{ padding:26px 26px 18px; height:100%; display:flex; flex-direction:column; }
+  .brand{ margin:0 0 4px; font-size:13px; letter-spacing:0.2em; text-transform:uppercase; color:var(--accent); font-weight:600; }
+  .brand-sub{ margin:0 0 18px; font-size:12px; color:var(--sub); }
+
+  /* ---------- scrollable D-pad lists ---------- */
+  .list{ flex:1; display:flex; flex-direction:column; gap:12px; overflow-y:auto; overflow-x:hidden; padding-right:2px; scrollbar-width:none; }
+  .list::-webkit-scrollbar{ display:none; }
+
+  .row{
+    all:unset; display:flex; align-items:center; gap:16px;
+    min-height:74px; padding:12px 16px; border-radius:12px;
+    border:1px solid #1c2226; cursor:pointer; background:#050708; flex-shrink:0;
+  }
+  .row.big{ min-height:88px; }
+  .row .swatch{ width:40px; height:54px; border-radius:5px; flex-shrink:0; }
+  .row .meta{ min-width:0; flex:1; }
+  .row .title{ font-size:16px; font-weight:600; color:var(--ink); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .row .sub{ font-size:12.5px; color:var(--muted); margin-top:3px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .row .prog{ margin-top:8px; height:3px; width:100%; background:#1c2226; border-radius:2px; overflow:hidden; }
+  .row .prog-fill{ height:100%; background:var(--copper); }
+  .row.control{ justify-content:center; color:var(--accent); font-size:13px; font-weight:600; min-height:52px; border-style:dashed; }
+  .row.add{ justify-content:center; color:var(--accent); font-size:14px; font-weight:600; border-style:dashed; min-height:60px; }
+
+  .status{ flex:1; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:14px; text-align:center; padding:0 10px; }
+  .status .msg{ font-size:14px; color:var(--muted); line-height:1.5; }
+  .status .msg.err{ color:var(--err); }
+  .spinner{ width:26px; height:26px; border-radius:50%; border:3px solid #1c2226; border-top-color:var(--accent); animation:spin 0.8s linear infinite; }
+  @keyframes spin{ to{ transform:rotate(360deg); } }
+
+  .hint-row{ flex-shrink:0; padding-top:14px; font-size:11px; color:var(--sub); text-align:center; }
+
+  /* ---------- reader ---------- */
+  #view-reader .screen{ padding:24px 26px 18px; }
+  .reader-top{ display:flex; justify-content:space-between; align-items:baseline; margin-bottom:14px; flex-shrink:0; }
+  .reader-top .t{ font-size:13px; font-weight:600; color:var(--accent); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:70%; }
+  .reader-top .p{ font-size:12px; color:var(--sub); flex-shrink:0; }
+  #pageText{ flex:1; font-size:22px; line-height:1.55; color:var(--ink); white-space:pre-wrap; overflow:hidden; border-radius:8px; }
+  #pageText:focus{ outline:none; box-shadow:none; }
+  .reader-bottom{ flex-shrink:0; padding-top:14px; }
+  .progress-track{ height:3px; background:#1c2226; border-radius:2px; overflow:hidden; }
+  .progress-fill{ height:100%; background:var(--accent); transition:width 0.2s ease; }
+</style>
+</head>
+<body>
+
+<div id="stage">
+
+  <section id="view-library" class="view active">
+    <div class="screen">
+      <div class="brand">Lumen Reader</div>
+      <div class="brand-sub">Library</div>
+      <div class="list" id="shelf"></div>
+      <div class="hint-row">↑ / ↓ move · Enter to open</div>
+    </div>
+  </section>
+
+  <section id="view-browse" class="view">
+    <div class="screen">
+      <div class="brand">Browse Gutenberg</div>
+      <div class="brand-sub">Pick a topic — no typing needed</div>
+      <div class="list" id="topicList"></div>
+      <div class="hint-row">↑ / ↓ move · Enter to open · ↑ from top row exits to Library</div>
+    </div>
+  </section>
+
+  <section id="view-results" class="view">
+    <div class="screen">
+      <div class="brand" id="resultsBrand">Results</div>
+      <div class="brand-sub" id="resultsSub">Free, public-domain titles</div>
+      <div class="list" id="resultsList"></div>
+      <div class="hint-row">Enter downloads &amp; opens · ↑ back to topics</div>
+    </div>
+  </section>
+
+  <section id="view-reader" class="view">
+    <div class="screen">
+      <div class="reader-top">
+        <span class="t" id="readerTitle"></span>
+        <span class="p" id="readerProgress"></span>
+      </div>
+      <div id="pageText" class="focusable" tabindex="0"
+           aria-label="Book page. Left and right arrows turn pages. Up arrow returns."></div>
+      <div class="reader-bottom">
+        <div class="progress-track"><div class="progress-fill" id="progressFill"></div></div>
+      </div>
+    </div>
+  </section>
+
+</div>
+
+<script>
+const STARTER_BOOKS = [
+  {
+    id: "alice",
+    title: "Alice's Adventures in Wonderland",
+    author: "Lewis Carroll",
+    coverBg: "linear-gradient(160deg,#6b3fa0,#3a1f63)",
+    coverLabel: "Alice's Adventures in Wonderland",
+    text: `CHAPTER I. Down the Rabbit-Hole
+
+Alice was beginning to get very tired of sitting by her sister on the bank, and of having nothing to do: once or twice she had peeped into the book her sister was reading, but it had no pictures or conversations in it, "and what is the use of a book," thought Alice, "without pictures or conversations?"
+
+So she was considering in her own mind, as well as she could, for the hot day made her feel very sleepy and stupid, whether the pleasure of making a daisy-chain would be worth the trouble of getting up and picking the daisies, when suddenly a White Rabbit with pink eyes ran close by her.
+
+There was nothing so very remarkable in that, nor did Alice think it so very much out of the way to hear the Rabbit say to itself, "Oh dear! Oh dear! I shall be late!" but when the Rabbit actually took a watch out of its waistcoat-pocket, and looked at it, and then hurried on, Alice started to her feet, for it flashed across her mind that she had never before seen a rabbit with either a waistcoat-pocket, or a watch to take out of it, and burning with curiosity, she ran across the field after it, and fortunately was just in time to see it pop down a large rabbit-hole under the hedge.
+
+In another moment down went Alice after it, never once considering how in the world she was to get out again.
+
+The rabbit-hole went straight on like a tunnel for some way, and then dipped suddenly down, so suddenly that Alice had not a moment to think about stopping herself before she found herself falling down what seemed to be a very deep well.
+
+Either the well was very deep, or she fell very slowly, for she had plenty of time as she went down to look about her, and to wonder what was going to happen next. First, she tried to look down and make out what she was coming to, but it was too dark to see anything; then she looked at the sides of the well, and noticed that they were filled with cupboards and book-shelves; here and there she saw maps and pictures hung upon pegs.
+
+Down, down, down. Would the fall never come to an end? "I wonder how many miles I've fallen by this time?" she said aloud. "I must be getting somewhere near the centre of the earth. Let me see: that would be four thousand miles down, I think—" for, you see, Alice had learnt several things of this sort in her lessons in the schoolroom.
+
+Presently she began again. "I wonder if I shall fall right through the earth! How funny it'll seem to come out among the people that walk with their heads downward! The Antipathies, I think—" she was rather glad there was no one listening, this time, as it did not sound at all the right word.
+
+Down, down, down. There was nothing else to do, so Alice soon began talking again. "Dinah'll miss me very much to-night, I should think!" (Dinah was the cat.) "I hope they'll remember her saucer of milk at tea-time. Dinah, my dear, I wish you were down here with me!"
+
+Suddenly, thump! thump! down she came upon a heap of sticks and dry leaves, and the fall was over. Alice was not a bit hurt, and she jumped up on to her feet in a moment: she looked up, but it was all dark overhead; before her was another long passage, and the White Rabbit was still in sight, hurrying down it.`
+  },
+  {
+    id: "pride",
+    title: "Pride and Prejudice",
+    author: "Jane Austen",
+    coverBg: "linear-gradient(160deg,#8a4b52,#4a2226)",
+    coverLabel: "Pride and Prejudice",
+    text: `CHAPTER I
+
+It is a truth universally acknowledged, that a single man in possession of a good fortune, must be in want of a wife.
+
+However little known the feelings or views of such a man may be on his first entering a neighbourhood, this truth is so well fixed in the minds of the surrounding families, that he is considered as the rightful property of some one or other of their daughters.
+
+"My dear Mr. Bennet," said his lady to him one day, "have you heard that Netherfield Park is let at last?"
+
+Mr. Bennet replied that he had not.
+
+"But it is," returned she; "for Mrs. Long has just been here, and she told me all about it."
+
+Mr. Bennet made no answer.
+
+"Do not you want to know who has taken it?" cried his wife impatiently.
+
+"You want to tell me, and I have no objection to hearing it."
+
+This was invitation enough.
+
+"Why, my dear, you must know, Mrs. Long says that Netherfield is taken by a young man of large fortune from the north of England; that he came down on Monday in a chaise and four to see the place, and was so much delighted with it, that he agreed with Mr. Morris immediately; that he is to take possession before Michaelmas, and some of his servants are to be in the house by the end of next week."
+
+"What is his name?"
+
+"Bingley."
+
+"Is he married or single?"
+
+"Oh! Single, my dear, to be sure! A single man of large fortune; four or five thousand a year. What a fine thing for our girls!"
+
+"How so? How can it affect them?"
+
+"My dear Mr. Bennet," replied his wife, "how can you be so tiresome! You must know that I am thinking of his marrying one of them."
+
+"Is that his design in settling here?"
+
+"Design! Nonsense, how can you talk so! But it is very likely that he may fall in love with one of them, and therefore you must visit him as soon as he comes."
+
+"I see no occasion for that. You and the girls may go, or you may send them by themselves, which perhaps will be still better, for as you are as handsome as any of them, Mr. Bingley might like you the best of the party."
+
+"My dear, you flatter me. I certainly have had my share of beauty, but I do not pretend to be anything extraordinary now. When a woman has five grown-up daughters, she ought to give over thinking of her own beauty."
+
+"In such cases, a woman has not often much beauty to think of."
+
+"But, my dear, you must indeed go and see Mr. Bingley when he comes into the neighbourhood."
+
+"It is more than I engage for, I assure you."
+
+"But consider your daughters. Only think what an establishment it would be for one of them. Sir William and Lady Lucas are determined to go, merely on that account, for in general, you know, they visit no newcomers. Indeed you must go, for it will be impossible for us to visit him if you do not."`
+  },
+  {
+    id: "mobydick",
+    title: "Moby-Dick",
+    author: "Herman Melville",
+    coverBg: "linear-gradient(160deg,#1c3c52,#0c1c28)",
+    coverLabel: "Moby-Dick; or, The Whale",
+    text: `CHAPTER 1. Loomings.
+
+Call me Ishmael. Some years ago—never mind how long precisely—having little or no money in my purse, and nothing particular to interest me on shore, I thought I would sail about a little and see the watery part of the world. It is a way I have of driving off the spleen and regulating the circulation.
+
+Whenever I find myself growing grim about the mouth; whenever it is a damp, drizzly November in my soul; whenever I find myself involuntarily pausing before coffin warehouses, and bringing up the rear of every funeral I meet; and especially whenever my hypos get such an upper hand of me, that it requires a strong moral principle to prevent me from deliberately stepping into the street, and methodically knocking people's hats off—then, I account it high time to get to sea as soon as I can.
+
+This is my substitute for pistol and ball. With a philosophical flourish Cato throws himself upon his sword; I quietly take to the ship. There is nothing surprising in this. If they but knew it, almost all men in their degree, some time or other, cherish very nearly the same feelings towards the ocean with me.
+
+There now is your insular city of the Manhattoes, belted round by wharves as Indian isles by coral reefs—commerce surrounds it with her surf. Right and left, the streets take you waterward. Its extreme downtown is the battery, where that noble mole is washed by waves, and cooled by breezes, which a few hours previous were out of sight of land. Look at the crowds of water-gazers there.
+
+Circumambulate the city of a dreamy Sabbath afternoon. Go from Corlears Hook to Coenties Slip, and from thence, by Whitehall, northward. What do you see?—Posted like silent sentinels all around the town, stand thousands upon thousands of mortal men fixed in ocean reveries. Some leaning against the spiles; some seated upon the pier-heads; some looking over the bulwarks of ships from China; some high aloft in the rigging, as if striving to get a still better seaward peep.
+
+But these are all landsmen; of week days pent up in lath and plaster—tied to counters, nailed to benches, clinched to desks. How then is this? Are the green fields gone? What do they here?
+
+But look! here come more crowds, pacing straight for the water, and seemingly bound for a dive. Strange! Nothing will content them but the extremest limit of the land; loitering under the shady lee of yonder warehouses will not suffice. No. They must get just as nigh the water as they possibly can without falling in. And there they stand—miles of them—leagues. Inlanders all, they come from lanes and alleys, streets and avenues—north, east, south, and west. Yet here they all unite. Tell me, does the magnetic virtue of the needles of the compasses of all those ships attract them thither?`
+  }
+];
+
+// ============================================================
+// Persistence — downloaded Gutenberg books + reading progress
+// live in localStorage so they survive app relaunches on-device.
+// ============================================================
+function loadJSON(key, fallback){
+  try { return JSON.parse(localStorage.getItem(key)) ?? fallback; }
+  catch { return fallback; }
+}
+function saveJSON(key, value){
+  try { localStorage.setItem(key, JSON.stringify(value)); }
+  catch (e) { console.warn('Storage save failed:', e); }
+}
+
+let downloadedBooks = loadJSON('lumen_downloads', []);
+let progressStore = loadJSON('lumen_progress', {});
+
+function allBooks(){ return [...STARTER_BOOKS, ...downloadedBooks]; }
+
+function coverGradientFor(id){
+  let h = 0;
+  for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) >>> 0;
+  const hue1 = h % 360, hue2 = (hue1 + 40) % 360;
+  return `linear-gradient(160deg, hsl(${hue1},45%,32%), hsl(${hue2},45%,14%))`;
+}
+
+// ============================================================
+// Pagination — unchanged from before, applies to any book text
+// regardless of source.
+// ============================================================
+const CHARS_PER_PAGE = 480;
+function paginate(text){
+  const words = text.split(/\s+/);
+  const result = [];
+  let current = '';
+  for (const w of words){
+    const test = current ? current + ' ' + w : w;
+    if (test.length > CHARS_PER_PAGE){ result.push(current); current = w; }
+    else { current = test; }
+  }
+  if (current) result.push(current);
+  return result;
+}
+
+// Project Gutenberg wraps every text file in a standard boilerplate
+// header/footer. This trims to just the book itself; if the markers
+// aren't found (a handful of very old releases use an older format),
+// it falls back to the full text rather than showing nothing.
+function stripGutenbergBoilerplate(raw){
+  const startRe = /\*{3}\s*START OF (?:THE|THIS) PROJECT GUTENBERG EBOOK[^\*]*\*{3}/i;
+  const endRe = /\*{3}\s*END OF (?:THE|THIS) PROJECT GUTENBERG EBOOK[^\*]*\*{3}/i;
+  const startMatch = raw.match(startRe);
+  const endMatch = raw.match(endRe);
+  let body = raw;
+  if (startMatch) body = body.slice(startMatch.index + startMatch[0].length);
+  if (endMatch){
+    const endIdx = raw.indexOf(endMatch[0]);
+    if (endIdx > (startMatch ? startMatch.index : 0)) body = raw.slice(startMatch ? startMatch.index + startMatch[0].length : 0, endIdx);
+  }
+  return body.trim();
+}
+
+// ============================================================
+// View / focus plumbing (same D-pad model as before, generalized
+// to however many screens are currently in the app)
+// ============================================================
+const stage = document.getElementById('stage');
+const views = {
+  library: document.getElementById('view-library'),
+  browse: document.getElementById('view-browse'),
+  results: document.getElementById('view-results'),
+  reader: document.getElementById('view-reader'),
+};
+function showView(name){
+  Object.entries(views).forEach(([k, el]) => el.classList.toggle('active', k === name));
+}
+function activeViewEl(){ return Object.values(views).find(v => v.classList.contains('active')); }
+
+function getFocusables(){
+  return Array.from(activeViewEl().querySelectorAll('.focusable:not([disabled])'));
+}
+function moveFocus(direction){
+  const focusables = getFocusables();
+  if (!focusables.length) return;
+  const idx = focusables.indexOf(document.activeElement);
+  if (idx === -1){ focusables[0].focus(); return; }
+  const next = (direction === 'up' || direction === 'left')
+    ? (idx > 0 ? idx - 1 : focusables.length - 1)
+    : (idx < focusables.length - 1 ? idx + 1 : 0);
+  focusables[next].focus();
+  focusables[next].scrollIntoView({ block: 'nearest' });
+}
+function focusFirst(){
+  const focusables = getFocusables();
+  if (focusables.length) focusables[0].focus();
+}
+
+// ============================================================
+// Library screen
+// ============================================================
+const shelf = document.getElementById('shelf');
+function renderShelf(){
+  shelf.innerHTML = '';
+  allBooks().forEach((b) => {
+    const row = document.createElement('button');
+    row.className = 'row big focusable';
+    const prog = progressStore[b.id] || 0;
+    const totalPages = Math.max(1, Math.ceil(b.text.length / CHARS_PER_PAGE));
+    const pct = Math.min(100, Math.round((prog / Math.max(1, totalPages - 1)) * 100));
+    row.innerHTML = `
+      <div class="swatch" style="background:${b.coverBg}"></div>
+      <div class="meta">
+        <div class="title">${b.title}</div>
+        <div class="sub">${b.author}</div>
+        <div class="prog"><div class="prog-fill" style="width:${prog ? pct : 0}%"></div></div>
+      </div>`;
+    row.addEventListener('click', () => { readerReturnView = 'library'; openBookById(b.id); });
+    shelf.appendChild(row);
+  });
+  const browseRow = document.createElement('button');
+  browseRow.className = 'row add focusable';
+  browseRow.textContent = '+ Browse Project Gutenberg';
+  browseRow.addEventListener('click', () => { showView('browse'); focusFirst(); });
+  shelf.appendChild(browseRow);
+}
+
+// ============================================================
+// Reader screen
+// ============================================================
+const pageText = document.getElementById('pageText');
+const readerTitle = document.getElementById('readerTitle');
+const readerProgress = document.getElementById('readerProgress');
+const progressFill = document.getElementById('progressFill');
+
+let currentBookId = null;
+let currentPage = 0;
+let pages = [];
+let readerReturnView = 'library'; // where Up takes you back to
+
+function openBookById(id){
+  const b = allBooks().find(x => x.id === id);
+  if (!b) return;
+  currentBookId = id;
+  pages = paginate(b.text);
+  currentPage = progressStore[id] || 0;
+  if (currentPage >= pages.length) currentPage = 0;
+  showView('reader');
+  renderPage();
+  pageText.focus();
+}
+function renderPage(){
+  const b = allBooks().find(x => x.id === currentBookId);
+  readerTitle.textContent = b.title;
+  readerProgress.textContent = `${currentPage + 1} / ${pages.length}`;
+  pageText.textContent = pages[currentPage] || '';
+  progressFill.style.width = Math.round(((currentPage + 1) / pages.length) * 100) + '%';
+  progressStore[currentBookId] = currentPage;
+  saveJSON('lumen_progress', progressStore);
+}
+function nextPage(){ if (currentBookId && currentPage < pages.length - 1){ currentPage++; renderPage(); } }
+function prevPage(){ if (currentBookId && currentPage > 0){ currentPage--; renderPage(); } }
+function closeBook(){
+  currentBookId = null;
+  showView(readerReturnView);
+  if (readerReturnView === 'library') renderShelf();
+  focusFirst();
+}
+
+// ============================================================
+// Browse — curated topics, no typing required
+// ============================================================
+const TOPICS = ['Fiction','Adventure','Mystery','Romance','Poetry','Science','Philosophy','History',"Children's Literature",'Horror'];
+const topicList = document.getElementById('topicList');
+function renderTopics(){
+  topicList.innerHTML = '';
+  TOPICS.forEach((topic) => {
+    const row = document.createElement('button');
+    row.className = 'row focusable';
+    row.innerHTML = `<div class="meta"><div class="title">${topic}</div></div>`;
+    row.addEventListener('click', () => fetchTopic(topic));
+    topicList.appendChild(row);
+  });
+}
+
+// ============================================================
+// Results — live Gutendex catalog query + download-on-select
+// ============================================================
+const resultsList = document.getElementById('resultsList');
+const resultsBrand = document.getElementById('resultsBrand');
+let resultsState = { topic: null, next: null, previous: null };
+let isBusy = false; // guards against double-fetch from a held Enter
+
+function renderStatus(container, { spinner, message, isError, retry }){
+  container.innerHTML = '';
+  const wrap = document.createElement('div');
+  wrap.className = 'status';
+  if (spinner) {
+    const sp = document.createElement('div');
+    sp.className = 'spinner';
+    wrap.appendChild(sp);
+  }
+  const msg = document.createElement('div');
+  msg.className = 'msg' + (isError ? ' err' : '');
+  msg.textContent = message;
+  wrap.appendChild(msg);
+  if (retry){
+    const btn = document.createElement('button');
+    btn.className = 'row control focusable';
+    btn.style.marginTop = '6px';
+    btn.textContent = retry.label;
+    btn.addEventListener('click', retry.action);
+    wrap.appendChild(btn);
+  }
+  container.appendChild(wrap);
+}
+
+async function fetchTopic(topic, url){
+  if (isBusy) return;
+  isBusy = true;
+  resultsState.topic = topic;
+  resultsBrand.textContent = topic;
+  showView('results');
+  renderStatus(resultsList, { spinner: true, message: `Searching Project Gutenberg for ${topic}…` });
+  const query = url || `https://gutendex.com/books?topic=${encodeURIComponent(topic)}&languages=en`;
+  try {
+    const res = await fetch(query);
+    if (!res.ok) throw new Error('bad status ' + res.status);
+    const data = await res.json();
+    resultsState.next = data.next;
+    resultsState.previous = data.previous;
+    renderResults(data.results || []);
+  } catch (err) {
+    renderStatus(resultsList, {
+      message: "Couldn't reach Project Gutenberg's catalog. Check your connection and try again.",
+      isError: true,
+      retry: { label: 'Try again', action: () => fetchTopic(topic, url) }
+    });
+  } finally {
+    isBusy = false;
+    focusFirst();
+  }
+}
+
+function renderResults(results){
+  resultsList.innerHTML = '';
+  if (resultsState.previous){
+    const row = document.createElement('button');
+    row.className = 'row control focusable';
+    row.textContent = '← Previous page';
+    row.addEventListener('click', () => fetchTopic(resultsState.topic, resultsState.previous));
+    resultsList.appendChild(row);
+  }
+  if (!results.length){
+    renderStatus(resultsList, { message: 'No English-language titles found for this topic.' });
+    return;
+  }
+  results.forEach((r) => {
+    const row = document.createElement('button');
+    row.className = 'row focusable';
+    const author = (r.authors && r.authors[0] && r.authors[0].name) || 'Unknown author';
+    row.innerHTML = `
+      <div class="swatch" style="background:${coverGradientFor('gb-' + r.id)}"></div>
+      <div class="meta">
+        <div class="title">${r.title}</div>
+        <div class="sub">${author}</div>
+      </div>`;
+    row.addEventListener('click', () => downloadAndOpen(r));
+    resultsList.appendChild(row);
+  });
+  if (resultsState.next){
+    const row = document.createElement('button');
+    row.className = 'row control focusable';
+    row.textContent = 'Next page →';
+    row.addEventListener('click', () => fetchTopic(resultsState.topic, resultsState.next));
+    resultsList.appendChild(row);
+  }
+}
+
+async function downloadAndOpen(result){
+  if (isBusy) return;
+  const id = 'gb-' + result.id;
+  const existing = downloadedBooks.find(b => b.id === id);
+  if (existing){ readerReturnView = 'results'; openBookById(id); return; }
+
+  const formats = result.formats || {};
+  const textKey = Object.keys(formats).find(k => k.startsWith('text/plain; charset=utf-8'))
+    || Object.keys(formats).find(k => k.startsWith('text/plain'));
+  if (!textKey){
+    renderStatus(resultsList, {
+      message: `"${result.title}" isn't available as plain text.`,
+      isError: true,
+      retry: { label: 'Back to results', action: () => fetchTopic(resultsState.topic) }
+    });
+    return;
+  }
+
+  isBusy = true;
+  renderStatus(resultsList, { spinner: true, message: `Downloading "${result.title}"…` });
+  try {
+    // Routed through a same-origin Netlify Function (see
+    // netlify/functions/fetch-text.js) since direct browser fetches to
+    // Project Gutenberg's file host are blocked by CORS.
+    const res = await fetch('/.netlify/functions/fetch-text?url=' + encodeURIComponent(formats[textKey]));
+    if (!res.ok) throw new Error('bad status ' + res.status);
+    const raw = await res.text();
+    const text = stripGutenbergBoilerplate(raw);
+    const author = (result.authors && result.authors[0] && result.authors[0].name) || 'Unknown author';
+    const book = { id, title: result.title, author, coverBg: coverGradientFor(id), text };
+    downloadedBooks = [...downloadedBooks.filter(b => b.id !== id), book];
+    saveJSON('lumen_downloads', downloadedBooks);
+    readerReturnView = 'results';
+    openBookById(id);
+  } catch (err) {
+    renderStatus(resultsList, {
+      message: `Couldn't download "${result.title}". This may be a network issue or a CORS restriction on Project Gutenberg's file host.`,
+      isError: true,
+      retry: { label: 'Try again', action: () => downloadAndOpen(result) }
+    });
+  } finally {
+    isBusy = false;
+  }
+}
+
+// ============================================================
+// D-pad input (per MRBD Build guide)
+// ============================================================
+document.addEventListener('keydown', (e) => {
+  const active = document.activeElement;
+
+  if (active === pageText){
+    if (e.key === 'ArrowLeft'){ e.preventDefault(); prevPage(); return; }
+    if (e.key === 'ArrowRight'){ e.preventDefault(); nextPage(); return; }
+    if (e.key === 'ArrowUp'){ e.preventDefault(); closeBook(); return; }
+    if (e.key === 'Enter'){ e.preventDefault(); nextPage(); return; }
+    return;
+  }
+
+  // Up arrow on the very first focusable row of Browse/Results acts as
+  // "back a level", since there's no dedicated Back gesture on MRBD.
+  const focusables = getFocusables();
+  const idx = focusables.indexOf(active);
+  const onFirstRow = idx === 0;
+
+  switch (e.key){
+    case 'ArrowUp':
+      if (onFirstRow && activeViewEl() === views.browse){ showView('library'); renderShelf(); focusFirst(); e.preventDefault(); return; }
+      if (onFirstRow && activeViewEl() === views.results){ showView('browse'); focusFirst(); e.preventDefault(); return; }
+      moveFocus('up'); e.preventDefault(); break;
+    case 'ArrowLeft':
+      moveFocus('up'); e.preventDefault(); break;
+    case 'ArrowDown': case 'ArrowRight':
+      moveFocus('down'); e.preventDefault(); break;
+    case 'Enter':
+      if (active && active.classList.contains('focusable')) active.click();
+      e.preventDefault();
+      break;
+    default:
+      return;
+  }
+});
+
+// init
+renderShelf();
+renderTopics();
+</script>
+</body>
+</html>
